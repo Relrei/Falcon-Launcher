@@ -313,7 +313,7 @@ impl Look {
 const PREFETCH_SCREENS: f32 = 1.0;
 const KEEP_SCREENS: f32 = 3.0;
 
-/// マウスのホイールとタッチパッドで動く量(egui の既定の 1.4 倍)
+/// マウスのホイールとタッチパッドで動く量(egui のデフォルトの 1.4 倍)
 const SCROLL_GAIN: f32 = 1.4;
 
 struct Heavy {

@@ -102,7 +102,7 @@ pub fn package_command(how: &How) -> Option<String> {
     })
 }
 
-/// 既定のビルドする場所
+/// デフォルトのビルドする場所
 pub fn default_build_dir() -> String {
     format!("{}/.local/share/falcon-launcher/build", std::env::var("HOME").unwrap_or_default())
 }

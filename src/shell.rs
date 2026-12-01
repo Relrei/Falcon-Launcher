@@ -634,7 +634,7 @@ impl App {
             }
             Self::right_line(ui, w);
             if let Some((avail, size)) = self.disk {
-                // 名前は場所.tsv の disk を書いた時だけ(既定のビルド先の名前「build」は、ディスクの名前に見えて紛らわしい)
+                // 名前は場所.tsv の disk を書いた時だけ(デフォルトのビルド先の名前「build」は、ディスクの名前に見えて紛らわしい)
                 let name = crate::places::places().disk_label.clone();
                 ui.label(RichText::new(format!("{name}空き {} / {}", gb(avail), gb(size))).size(11.0).color(FAINT));
             }
@@ -1349,7 +1349,7 @@ impl App {
     fn settings_page(&mut self, ui: &mut egui::Ui, w: f32, ctx: &egui::Context) {
         ui.label(RichText::new("設定").font(bold(24.0)).color(TEXT));
         ui.add_space(14.0);
-        // レンダリングの一覧の既定
+        // レンダリングの一覧のデフォルト
         let mut s = self.queue.settings();
         let before = s.clone();
         Self::settings_card(ui, w, "レンダリングの一覧", "描く時の重さの決まり。一覧の頁の調整と同じ値です(次の 1 本から効きます)", |ui, iw| {

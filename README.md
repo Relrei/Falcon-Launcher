@@ -48,9 +48,9 @@ git clone --branch Falcon-Launcher-v0.2.0 https://github.com/Relrei/Falcon-Launc
 ## 置き場の設定
 
 ランチャーが書く物は `~/.local/share/falcon-launcher/`、設定は `~/.config/falcon-launcher/` に置きます。
-置き場を変える時は `~/.config/falcon-launcher/場所.tsv` に「キー<TAB>パス」で書きます(`~` が使えます。書いていない物は既定のまま)。
+置き場を変える時は `~/.config/falcon-launcher/場所.tsv` に「キー<TAB>パス」で書きます(`~` が使えます。書いていない物はデフォルトのまま)。
 
-| キー | 中身 | 既定 |
+| キー | 中身 | デフォルト |
 |---|---|---|
 | `source` | Falcon Engine のソース(git の木) | <ビルドする場所>/falcon-engine |
 | `falcon_build` | Falcon Engine のビルド先(`bin/blender` がある所) | <ビルドする場所>/build |
@@ -63,7 +63,7 @@ git clone --branch Falcon-Launcher-v0.2.0 https://github.com/Relrei/Falcon-Launc
 | `disk` | 下の帯に空きを出すディスク | `falcon_build` |
 | `fonts` | 字体を探す所に足す所(`:` で区切る) | なし |
 
-<ビルドする場所>は、ビルドの準備の頁で決める場所です(既定は `~/.local/share/falcon-launcher/build`)。
+<ビルドする場所>は、ビルドの準備の頁で決める場所です(デフォルトは `~/.local/share/falcon-launcher/build`)。
 Falcon Engine のビルドの仕方は [Falcon Engine の docs/BUILD.md](https://github.com/Relrei/Falcon-Engine/blob/main/docs/BUILD.md) にあります。
 
 ## 許諾
