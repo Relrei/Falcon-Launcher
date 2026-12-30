@@ -1,8 +1,7 @@
 //! ホーム。
 //! 並べ方: 左に版の一覧、全面の背景、大きな題と起動、下に枠つきのタブ。
 //! 絵・色・コードはどれも自前(背景は Falcon で描いたプリズムの虹)。
-//! ほしい物: ホーム・レンダリング結果・レンダリング予約・.blend 一覧・起動・ビルドや公式の版を選んで起動・
-//! フォルダ・ログ・ファイル構造(押したら飛べる)・詳細(今の「詳細」の頁)。
+//! 中身: レンダリングの予約・.blend の一覧・Falcon Engine や公式の版を選んで起動・ファイル構造(押したら飛べる)。
 
 use super::*;
 use super::page::{bold, elide};
@@ -14,13 +13,8 @@ const TABLE: Color32 = Color32::from_rgb(0x1d, 0x1f, 0x23);
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum StartTab {
-    Overview,
-    About,
-    Changes,
-    Features,
     Blend,
     Renders,
-    Queue,
     Files,
 }
 
@@ -96,58 +90,24 @@ fn open_path(p: &Path) {
 }
 
 impl App {
-    /// ホームで選んでいるビルド(無ければ本線)
+    /// 使う版(選んだ物が無くなっていれば、一覧の一番上)
     pub(super) fn cur_build(&self) -> Option<Build> {
-        self.builds.iter().find(|b| b.key == self.sel).or_else(|| self.builds.iter().find(|b| b.kind == Kind::Main)).cloned()
+        self.builds.iter().find(|b| b.key == self.sel).or_else(|| self.builds.first()).cloned()
     }
 
-    /// 左の一覧の組: (見出し, ビルド)
+    /// 版を選ぶ所に出す組: (見出し, 版)
     pub(super) fn start_groups(&self) -> Vec<(&'static str, Vec<Build>)> {
-        let fav = |v: &mut Vec<Build>| v.sort_by_key(|b| (!self.favorites.contains(&b.key), -b.built_ts));
-        let mut falcon: Vec<Build> = self.builds.iter().filter(|b| matches!(b.kind, Kind::Main | Kind::Ext) || b.key == "v5").cloned().collect();
-        falcon.sort_by_key(|b| (b.key != "v5", b.kind != Kind::Main, b.kind == Kind::Ext));
-        let mut tests: Vec<Build> = self.builds.iter().filter(|b| b.kind == Kind::Test && (b.has_bin || b.building.is_some())).cloned().collect();
-        fav(&mut tests);
-        let official: Vec<Build> = self.builds.iter().filter(|b| b.key.starts_with("official:")).cloned().collect();
-        let mut old: Vec<Build> = self.builds.iter().filter(|b| b.kind == Kind::Old && b.key != "v5" && !b.key.starts_with("official:")).cloned().collect();
-        fav(&mut old);
-        [("Falcon", falcon), ("試験のビルド", tests), ("公式の Blender", official), ("古い版", old)].into_iter().filter(|(_, v)| !v.is_empty()).collect()
-    }
-
-    /// 左の列に出す物: Falcon(v5・v4 の本線)と公式の Blender
-    pub(super) fn left_groups(&self) -> Vec<(&'static str, Vec<Build>)> {
-        // 前の版(prev:<版>。更新の時に残した物)は今の版の後ろに
-        let mut falcon: Vec<Build> = self.builds.iter().filter(|b| b.kind == Kind::Main || b.key == "v5" || b.key.starts_with("prev:")).cloned().collect();
-        falcon.sort_by_key(|b| (b.key != "v5", b.key.starts_with("prev:")));
-        let official: Vec<Build> = self.builds.iter().filter(|b| b.key.starts_with("official:")).cloned().collect();
-        [("Falcon", falcon), ("公式の Blender", official)].into_iter().filter(|(_, v)| !v.is_empty()).collect()
+        let (official, mine): (Vec<Build>, Vec<Build>) = self.builds.iter().cloned().partition(|b| b.official);
+        [("Falcon Engine と足した物", mine), ("公式の Blender", official)].into_iter().filter(|(_, v)| !v.is_empty()).collect()
     }
 
     pub(super) fn state_of(&self, b: &Build) -> (Color32, String) {
-        if self.is_running(b) {
-            (OK, "起動中".into())
-        } else if let Some(pr) = &b.building {
-            (WARN, format!("ビルド中 {} / {}", pr.done, pr.total))
-        } else if b.launchable() {
-            (OK, "準備完了".into())
-        } else if b.ok == Some(false) {
-            (ERR, "ビルドに失敗".into())
-        } else {
-            (FAINT, "未ビルド".into())
-        }
+        if self.is_running(b) { (OK, "起動中".into()) } else { (FAINT, "起動できます".into()) }
     }
 
+    /// .blend の小さな絵を取り出す道具(使う版 → ほかの版の順に探す)
     fn thumbnailer(&self) -> Option<PathBuf> {
-        let mut c = vec![];
-        if let Some(b) = self.cur_build() {
-            c.push(b.dir.join("bin/blender-thumbnailer"));
-        }
-        let pl = crate::places::places();
-        c.push(PathBuf::from(&pl.falcon_build).join("bin/blender-thumbnailer"));
-        if !pl.project.is_empty() {
-            c.push(PathBuf::from(format!("{}/build/host/bin/blender-thumbnailer", pl.project)));
-        }
-        c.into_iter().find(|p| p.is_file())
+        self.cur_build().iter().chain(&self.builds).filter_map(|b| b.bin.parent()).map(|d| d.join("blender-thumbnailer")).find(|p| p.is_file())
     }
 
     pub(super) fn blend_thumb_of(&mut self, path: &Path) -> Option<PathBuf> {
@@ -163,16 +123,12 @@ impl App {
     }
 
     pub(super) fn open_blend(&mut self, path: &Path) {
-        let Some(b) = self.cur_build() else { return };
-        let Some(bin) = scan::blender_bin(&b) else {
-            self.message = format!("{} には blender がありません", b.title);
+        let Some(b) = self.cur_build() else {
+            self.message = "Blender が見つかっていません。設定で場所を足してください".into();
             return;
         };
-        let mut c = Command::new(bin);
-        c.arg(path);
-        for (k, v) in scan::blender_env(&b) {
-            c.env(k, v);
-        }
+        let mut c = Command::new(&b.bin);
+        c.arg(path).envs(b.env.iter().cloned());
         let name = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         self.spawn(c, &format!("{name}({})", b.title));
     }
@@ -181,19 +137,6 @@ impl App {
         let Some(b) = self.cur_build() else { return };
         self.queue.add(path.to_path_buf(), &b, range);
         self.message = format!("{} をレンダリングの一覧に足しました({})", path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), b.title);
-    }
-
-    // ---------- ホーム ----------
-
-    pub(super) fn prepare(&mut self, b: &Build, ctx: &egui::Context) {
-        if self.gallery.is_empty() && self.gallery_rx.is_none() {
-            self.start_gallery(ctx);
-        }
-        self.ask_changes(b, ctx);
-        self.ask_features(ctx);
-        if self.blends.is_none() {
-            self.blends = Some(Arc::new(recent_blends()));
-        }
     }
 
     // ---------- 予約 ----------
@@ -658,7 +601,7 @@ impl App {
                     egui::ComboBox::from_id_salt(("row-build", j.id)).selected_text(RichText::new(&j.build_title).size(12.5)).width(c_build - 20.0).show_ui(ui, |ui| {
                         for (head, list) in &groups {
                             ui.label(RichText::new(*head).size(11.0).color(FAINT));
-                            for b in list.iter().filter(|b| scan::blender_bin(b).is_some()) {
+                            for b in list {
                                 if ui.selectable_label(b.key == j.build, &b.title).clicked() {
                                     pick = Some((b.key.clone(), b.title.clone()));
                                 }
@@ -995,24 +938,14 @@ impl App {
     // ---------- ファイル構造 ----------
 
     pub(super) fn files_page(&mut self, ui: &mut egui::Ui, b: &Build, w: f32) {
-        let mut places: Vec<(&str, &str, PathBuf)> = vec![];
-        if !b.repo.as_os_str().is_empty() {
-            places.push((I_BRANCH, "ソース", b.repo.clone()));
-        }
-        if !b.dir.as_os_str().is_empty() {
-            places.push((I_HDD, "ビルド先", b.dir.clone()));
-        }
-        if let Some(bin) = scan::blender_bin(b) {
-            places.push((I_PLAY, "本体", bin));
-        }
-        places.push((I_LOG, "ビルドのログ", b.dir.join("build.log")));
-        places.push((I_LICENSE, "説明(詳細の頁)", PathBuf::from(&crate::places::places().about).join(format!("{}.md", b.key))));
-        places.push((I_PICTURE, "予約で描いた絵", PathBuf::from(scan::render_dir())));
-        places.push((I_PICTURE, "ギャラリー(手で置く絵)", PathBuf::from(&crate::places::places().gallery)));
-        if !crate::places::places().project.is_empty() {
-            places.push((I_BUILD, "ビルドの台本", PathBuf::from(format!("{}/scripts", crate::places::places().project))));
-        }
-        places.push((I_FOLDER, "ランチャーの設定", config_dir()));
+        let places: Vec<(&str, &str, PathBuf)> = vec![
+            (I_PLAY, "本体", b.bin.clone()),
+            (I_HDD, "本体のフォルダ", b.dir.clone()),
+            (I_PICTURE, "予約で描いた絵", PathBuf::from(scan::render_dir())),
+            (I_PICTURE, "ギャラリー(手で置く絵)", PathBuf::from(&crate::places::places().gallery)),
+            (I_FOLDER, "ランチャーの設定", config_dir()),
+        ];
+
         ui.label(RichText::new(format!("{} の場所 · 押すとファイルの画面で開きます。▸ で中を広げます", b.title)).size(12.5).color(FAINT));
         ui.add_space(8.0);
         for (icon, label, path) in places {

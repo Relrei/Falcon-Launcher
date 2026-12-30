@@ -1,14 +1,13 @@
 //! 外枠(2026-11-16)。
 //! 並べ方: 左に細いアイコンの列(頁と版)、上に戻る・進むと今いる所、
-//! 右に「使う版・最近開いたファイル・お知らせ」の列、真ん中に版ごとの頁(タブ・探す欄・行の一覧)。
+//! 右に「使う版・最近開いたファイル」の列、真ん中に版ごとの頁(タブ・探す欄・行の一覧)。
 //! 色・ロゴ・絵・コードはどれも自前。
 
 use super::*;
-use super::page::{bold, day_of, elide};
+use super::page::{bold, elide};
 use queue::JobState;
 
 mod render_panel;
-mod setup_page;
 
 pub(super) const RAIL_W: f32 = 68.0;
 /// ホームの並ぶ物の間と、段落の前の間(測ってそろえた)
@@ -18,21 +17,23 @@ pub(super) const TOP_H: f32 = 50.0;
 const RIGHT_W: f32 = 300.0;
 /// 外側(左の列と上の帯)。中身の面(BG)より一段暗い
 pub(super) const OUTER: Color32 = Color32::from_rgb(0x16, 0x18, 0x1c);
-/// お知らせの絵(Falcon で描いたプリズムの虹)
-const NEWS_IMG: egui::ImageSource<'static> = egui::include_image!("../assets/bg.jpg");
 
 const I_HOME: &str = "\u{f015}";
-const I_COMPASS: &str = "\u{f14e}";
 const I_GEAR: &str = "\u{f013}";
-const I_HISTORY: &str = "\u{f1da}";
 const I_TASKS: &str = "\u{f0ae}";
 const I_SORT: &str = "\u{f0dc}";
-const I_CODE: &str = "\u{f121}";
 const I_UP: &str = "\u{f077}";
 const I_DOWNLOAD: &str = "\u{f019}";
 
 /// 戻る・進むで覚える所
 pub(super) type NavState = (View, String, StartTab);
+
+/// Falcon Engine のビルドの手順(ランチャーはビルドをしないので、案内だけ)
+const BUILD_DOC: &str = "https://github.com/Relrei/Falcon-Engine/blob/main/docs/BUILD.md";
+
+fn open_url(url: &str) {
+    let _ = Command::new("xdg-open").arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+}
 
 /// 丸みのある普通のボタン
 fn soft_button(text: impl Into<String>) -> egui::Button<'static> {
@@ -64,7 +65,7 @@ fn search_box(ui: &mut egui::Ui, text: &mut String, hint: &str, w: f32) -> egui:
 
 /// 版の印(Falcon は色の箱に立方体、公式は橙に B)
 fn paint_build_icon(ui: &egui::Ui, r: Rect, b: &Build, radius: u8) {
-    let falcon = !b.key.starts_with("official:");
+    let falcon = !b.official;
     let p = ui.painter();
     p.rect_filled(r, CornerRadius::same(radius), CARD_HI);
     p.text(r.center(), Align2::CENTER_CENTER, if falcon { I_CUBE } else { "B" }, if falcon { FontId::proportional(r.height() * 0.45) } else { bold(r.height() * 0.45) }, if falcon { ACCENT } else { ORANGE });
@@ -219,7 +220,6 @@ impl App {
         self.sel = s.1;
         self.start_tab = s.2;
         self.album_open = None;
-        self.pages.clear();
         self.nav_jump = true;
     }
 
@@ -241,31 +241,22 @@ impl App {
         }
     }
 
-    fn goto(&mut self, view: View, ctx: &egui::Context) {
+    fn goto(&mut self, view: View) {
         self.view = view;
         self.album_open = None;
-        self.pages.clear();
-        if view == View::Prep {
-            self.prep_checks = prep::check_all(&self.prep_paths);
-        }
         if view == View::Addons {
             // 開くたびに読み直す(入れたり消したりした後に古いまま出さない)
             self.addons = None;
-        }
-        if view == View::Trees && self.trees.is_empty() && self.trees_rx.is_none() {
-            self.start_trees(ctx);
         }
     }
 
     /// 版の頁を開く(tab が None なら今のタブのまま)
     pub(super) fn open_version(&mut self, key: &str, tab: Option<StartTab>) {
         self.sel = key.to_string();
-        self.page = key.to_string();
         if let Some(t) = tab {
             self.start_tab = t;
         }
         self.album_open = None;
-        self.pages.clear();
         self.view = View::Start;
     }
 
@@ -275,13 +266,9 @@ impl App {
         match self.view {
             View::Dash => (I_HOME, "ホーム".into()),
             View::Start => (I_CUBE, self.cur_build().map(|b| b.title).unwrap_or_default()),
-            View::Home => (I_COMPASS, "ビルドを探す・コンパイルする".into()),
             View::Renders => (I_PICTURE, "ライブラリ".into()),
             View::Queue => (I_CAMERA, "レンダリングの一覧".into()),
-            View::Trees => (I_CODE, "木と枝".into()),
-            View::Log => (I_LOG, "ログ".into()),
             View::Settings => (I_GEAR, "設定".into()),
-            View::Prep => (I_DOWNLOAD, "ビルドの準備".into()),
             View::Addons => (I_FOLDER, "アドオン".into()),
         }
     }
@@ -297,7 +284,7 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let r = egui::Button::new(RichText::new(I_REFRESH).size(13.0).color(MUTED)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0, LINE)).corner_radius(CornerRadius::same(15)).min_size(Vec2::splat(30.0));
-                if ui.add(r).on_hover_text("見回す(ビルド・絵・ファイルを読み直す)").clicked() {
+                if ui.add(r).on_hover_text("見回す(Blender・絵・ファイルを読み直す)").clicked() {
                     self.refresh_all(ctx);
                 }
                 // 起動中の Blender
@@ -308,14 +295,7 @@ impl App {
                 if let Some(j) = self.queue.snapshot().into_iter().find(|j| matches!(j.state, JobState::Running | JobState::Paused)) {
                     let c = if j.state == JobState::Paused { WARN } else { ACCENT };
                     if pill(ui, c, match j.remaining_text() { Some(eta) => format!("{} を描いています · {} 枚 · {eta}", j.name(), j.done_frames()), None => format!("{} を描いています · {} 枚", j.name(), j.done_frames()) }).on_hover_text("レンダリングの一覧を開く").clicked() {
-                        self.goto(View::Queue, ctx);
-                    }
-                }
-                // ビルド中
-                let building: Vec<(String, String)> = self.builds.iter().filter_map(|b| b.building.as_ref().map(|p| (b.key.clone(), format!("{} をビルド中 {} / {}", b.title, p.done, p.total)))).collect();
-                for (k, t) in building {
-                    if pill(ui, WARN, t).on_hover_text("ログを開く").clicked() {
-                        self.apply(vec![Action::ShowLog(k)]);
+                        self.goto(View::Queue);
                     }
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -367,13 +347,13 @@ impl App {
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     }
 
-    pub(super) fn rail(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    pub(super) fn rail(&mut self, ui: &mut egui::Ui) {
         let mut open = None;
         let mut go = None;
         ui.vertical_centered(|ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             ui.add_space(10.0);
-            let items = [(View::Dash, I_HOME, "ホーム"), (View::Home, I_COMPASS, "ビルドを探す・コンパイルする"), (View::Renders, I_PICTURE, "ライブラリ(レンダリング結果)"), (View::Queue, I_CAMERA, "レンダリングの一覧"), (View::Addons, I_FOLDER, "アドオン(どの版に入っているか)"), (View::Trees, I_CODE, "木と枝"), (View::Prep, I_DOWNLOAD, "ビルドの準備(要る道具と SDK)")];
+            let items = [(View::Dash, I_HOME, "ホーム"), (View::Renders, I_PICTURE, "ライブラリ(レンダリング結果)"), (View::Queue, I_CAMERA, "レンダリングの一覧"), (View::Addons, I_FOLDER, "アドオン(どの版に入っているか)")];
             for (view, icon, tip) in items {
                 let dot = view == View::Queue && self.queue.is_running();
                 if Self::rail_button(ui, icon, self.view == view, dot).on_hover_text(tip).clicked() {
@@ -385,7 +365,7 @@ impl App {
             ui.painter().rect_filled(lr, CornerRadius::ZERO, LINE);
             ui.add_space(4.0);
             // 版の列
-            for (_, list) in self.left_groups() {
+            for (_, list) in self.start_groups() {
                 for b in list {
                     let (r, resp) = ui.allocate_exact_size(Vec2::splat(46.0), Sense::click());
                     let on = self.view == View::Start && self.sel == b.key;
@@ -411,15 +391,12 @@ impl App {
             if Self::rail_button(ui, I_GEAR, self.view == View::Settings, false).on_hover_text("設定").clicked() {
                 go = Some(View::Settings);
             }
-            if Self::rail_button(ui, I_LOG, self.view == View::Log, false).on_hover_text("ビルドのログ").clicked() {
-                go = Some(View::Log);
-            }
         });
         if let Some(k) = open {
             self.open_version(&k, None);
         }
         if let Some(v) = go {
-            self.goto(v, ctx);
+            self.goto(v);
         }
     }
 
@@ -436,15 +413,9 @@ impl App {
         p.rect_filled(Rect::from_min_size(right.min, Vec2::new(1.0, right.height())), CornerRadius::ZERO, LINE);
         let mut cui = ui.new_child(egui::UiBuilder::new().id_salt("content").max_rect(content.shrink(1.0)).layout(egui::Layout::top_down(egui::Align::Min)));
         cui.set_clip_rect(content.shrink(1.0));
-        let mut actions = vec![];
         match self.view {
             View::Dash => self.dash_page(&mut cui, ctx),
             View::Start => self.version_page(&mut cui, ctx),
-            View::Home => {
-                Self::page_scroll(&mut cui, "discover", |ui, w| {
-                    self.home_list(ui, w, &mut actions);
-                });
-            }
             View::Renders => {
                 Self::page_scroll(&mut cui, "renders", |ui, w| {
                     ui.label(RichText::new("ライブラリ").font(bold(24.0)).color(TEXT));
@@ -459,23 +430,13 @@ impl App {
                     self.queue_page(ui, w, ctx);
                 });
             }
-            View::Trees => {
-                egui::Frame::new().inner_margin(egui::Margin::symmetric(24, 6)).show(&mut cui, |ui| self.trees_view(ui, ctx));
-            }
             View::Settings => {
                 Self::page_scroll(&mut cui, "settings", |ui, w| self.settings_page(ui, w, ctx));
-            }
-            View::Prep => {
-                Self::page_scroll(&mut cui, "prep", |ui, w| self.prep_page(ui, w, ctx));
             }
             View::Addons => {
                 Self::page_scroll(&mut cui, "addons", |ui, w| self.addons_page(ui, w));
             }
-            View::Log => {
-                egui::Frame::new().inner_margin(egui::Margin::symmetric(24, 10)).show(&mut cui, |ui| self.log_view(ui));
-            }
         }
-        self.apply(actions);
         let inner = Rect::from_min_max(right.min + Vec2::new(16.0, 0.0), right.max - Vec2::new(14.0, 0.0));
         let mut rui = ui.new_child(egui::UiBuilder::new().id_salt("right").max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
         rui.set_clip_rect(right);
@@ -494,14 +455,6 @@ impl App {
     }
 
     fn right_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        if self.view == View::Home {
-            // ビルドを探す時は、右の列を絞り込みにする
-            egui::ScrollArea::vertical().id_salt("right-filters").auto_shrink(false).show(ui, |ui| {
-                ui.add_space(16.0);
-                self.home_filters(ui);
-            });
-            return;
-        }
         if self.view == View::Queue {
             // レンダリングの一覧では、右の列を選んだシーンの描き方にする
             self.render_panel(ui);
@@ -592,65 +545,15 @@ impl App {
                 }
             }
             Self::right_line(ui, w);
-            // お知らせ: 使う版の新しい変更
-            ui.label(RichText::new("お知らせ").font(bold(15.0)).color(TEXT));
-            ui.add_space(8.0);
-            let ih = (w * 0.5).round();
-            let (ir, iresp) = ui.allocate_exact_size(Vec2::new(w, ih), Sense::click());
-            egui::Image::new(NEWS_IMG).uv(Rect::from_min_max(Pos2::new(0.18, 0.25), Pos2::new(0.82, 0.95))).corner_radius(CornerRadius::same(12)).paint_at(ui, ir);
-            if let Some(b) = &cur {
-                let list = self.changes.get(&b.key).cloned();
-                ui.add_space(8.0);
-                match list.as_ref().and_then(|l| l.first()) {
-                    Some(c) => {
-                        ui.add(egui::Label::new(RichText::new(&c.title).font(bold(14.0)).color(TEXT)).wrap());
-                        ui.add_space(2.0);
-                        for c2 in list.iter().flat_map(|l| l.iter().skip(1).take(2)) {
-                            ui.add(egui::Label::new(RichText::new(format!("· {}", c2.title)).size(12.0).color(MUTED)).wrap());
-                        }
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(format!("{}  ·  {}", b.branch, day_of(c.ts))).size(11.5).color(FAINT));
-                    }
-                    None => {
-                        ui.label(RichText::new(if b.repo.as_os_str().is_empty() { "この版には変更履歴がありません" } else { "変更履歴を読んでいます…" }).size(12.0).color(FAINT));
-                    }
-                }
-                if iresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                    go_tab = Some(StartTab::Changes);
-                }
-                ui.add_space(6.0);
-                if ui.add(egui::Button::new(RichText::new("更新履歴を見る").size(12.5).color(ACCENT_TEXT)).frame(false)).clicked() {
-                    go_tab = Some(StartTab::Changes);
-                }
-                // ビルドした時より後の変更
-                if let Some(n) = self.aheads.get(&b.key).copied().flatten().filter(|n| *n > 0 && b.has_bin) {
-                    ui.add_space(6.0);
-                    let can = matches!(b.kind, Kind::Main | Kind::Test);
-                    let t = RichText::new(format!("{I_BUILD}  ビルドした時より、枝が {n} コミット進んでいます{}", if can { " · ビルドし直す" } else { "" })).size(12.5).color(WARN);
-                    if ui.add(egui::Button::new(t).frame(false)).clicked() && can {
-                        self.confirm_build = Some(b.key.clone());
-                    }
-                }
-            }
-            Self::right_line(ui, w);
             if let Some((avail, size)) = self.disk {
-                // 名前は場所.tsv の disk を書いた時だけ(デフォルトのビルド先の名前「build」は、ディスクの名前に見えて紛らわしい)
                 let name = crate::places::places().disk_label.clone();
                 ui.label(RichText::new(format!("{name}空き {} / {}", gb(avail), gb(size))).size(11.0).color(FAINT));
-            }
-            if !self.main_branch_now.is_empty() {
-                let c = if self.main_branch_now == scan::MAIN_BRANCH { FAINT } else { WARN };
-                ui.label(RichText::new(format!("本体の木: {}", self.main_branch_now)).size(11.0).color(c));
             }
             ui.label(RichText::new(format!("最後の見回り {}  ·  Falcon Launcher {}", when(self.scanned_at), env!("CARGO_PKG_VERSION"))).size(11.0).color(FAINT));
             ui.add_space(16.0);
         });
         if let Some(k) = pick {
-            self.sel = k.clone();
-            if self.view == View::Start {
-                self.page = k;
-                self.pages.clear();
-            }
+            self.sel = k;
         }
         if let Some(p) = open {
             self.open_blend(&p);
@@ -661,6 +564,23 @@ impl App {
             }
         }
         let _ = ctx;
+    }
+
+    /// 新しい版がある時の札(ホームの上)。押すとリリースの頁を開く
+    fn update_banner(&self, ui: &mut egui::Ui) {
+        let Some((latest, mine, page)) = self.update.notice(&self.builds) else { return };
+        egui::Frame::new().fill(ACCENT.gamma_multiply(0.10)).stroke(Stroke::new(1.0, ACCENT.gamma_multiply(0.6))).corner_radius(CornerRadius::same(12)).inner_margin(egui::Margin::symmetric(16, 10)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(I_DOWNLOAD).size(15.0).color(ACCENT_TEXT));
+                ui.label(RichText::new(format!("Falcon Engine の新しい版 {latest} があります(今は {mine})")).font(bold(14.0)).color(TEXT));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add(row_button("リリースの頁を開く")).on_hover_text(&page).clicked() {
+                        open_url(&page);
+                    }
+                });
+            });
+        });
+        ui.add_space(14.0);
     }
 
     fn right_line(ui: &mut egui::Ui, w: f32) {
@@ -693,8 +613,8 @@ impl App {
             let sy = ui.spacing().item_spacing.y;
             let row_gap = DASH_GAP - sy;
             let section = DASH_SECTION - DASH_GAP;
-            self.update_banner(ui, ctx);
-            // 新しく起動する所(Horizon の起動の塊を参考に)
+            self.update_banner(ui);
+            // 新しく起動する所
             if let Some(b) = self.cur_build() {
                 self.launch_block(ui, &b, &mut actions);
             }
@@ -714,13 +634,13 @@ impl App {
             }
             ui.add_space(section);
             // 版のカード
-            if heading(ui, "版", 0, "ビルドを探す") {
-                go = Some(View::Home);
+            if heading(ui, "版", 0, "場所を足す") {
+                go = Some(View::Settings);
             }
             ui.add_space(8.0);
-            let list: Vec<Build> = self.left_groups().into_iter().flat_map(|(_, v)| v).collect();
+            let list: Vec<Build> = self.builds.clone();
             if list.is_empty() {
-                ui.label(RichText::new(format!("まだ版がありません。左の {I_DOWNLOAD}(ビルドの準備)で要る物をそろえて Falcon Engine をビルドすると出ます。公式の Blender は ~/Applications などに置くと自動で出ます")).size(12.5).color(FAINT));
+                ui.add(egui::Label::new(RichText::new("Blender がまだ見つかっていません。右の「場所を足す」で、ビルドした Falcon Engine のフォルダを足してください。公式の Blender は ~/Applications などに置くと自動で出ます").color(FAINT)).wrap());
             }
             let gap = DASH_GAP;
             let cols = ((w + gap) / (300.0 + gap)).floor().max(1.0) as usize;
@@ -738,18 +658,14 @@ impl App {
                         let p = ui.painter();
                         // 起動のボタンは ▶ だけにして、名前の幅を空ける(4 枚並びで「Falcon Engin…」と切れていた)
                         let br = Rect::from_min_size(Pos2::new(r.right() - 14.0 - 40.0, r.center().y - 16.0), Vec2::new(40.0, 32.0));
-                        let name_w = if b.launchable() { br.left() - 12.0 - x } else { r.right() - 14.0 - x };
+                        let name_w = br.left() - 12.0 - x;
                         // 名前と状態の 2 行を、印(48)と同じ上下の真ん中に
                         p.galley(Pos2::new(x, r.top() + 17.0), elide(ui, &b.title, bold(15.0), TEXT, name_w), TEXT);
                         let (dot, state) = self.state_of(b);
                         p.circle_filled(Pos2::new(x + 3.5, r.top() + 51.0), 3.5, dot);
                         p.text(Pos2::new(x + 12.0, r.top() + 51.0), Align2::LEFT_CENTER, state, FontId::proportional(12.0), MUTED);
-                        if b.launchable() {
-                            if place_fill(ui, br, true, row_button(I_PLAY.to_string())).on_hover_text("起動する").clicked() {
-                                actions.push(Action::Launch(b.key.clone()));
-                            }
-                        } else if resp.clicked() {
-                            open_ver = Some(b.key.clone());
+                        if place_fill(ui, br, true, row_button(I_PLAY.to_string())).on_hover_text("起動する").clicked() {
+                            actions.push(Action::Launch(b.key.clone()));
                         }
                         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(&b.title).clicked() {
                             open_ver = Some(b.key.clone());
@@ -794,7 +710,7 @@ impl App {
             self.open_version(&k, None);
         }
         if let Some(v) = go {
-            self.goto(v, ctx);
+            self.goto(v);
         }
     }
 
@@ -802,17 +718,19 @@ impl App {
 
     fn version_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let Some(b) = self.cur_build() else {
-            ui.label(RichText::new("ビルドが見つかりません").color(FAINT));
+            ui.label(RichText::new("Blender が見つかっていません。設定で場所を足してください").color(FAINT));
             return;
         };
-        self.prepare(&b, ctx);
+        if self.gallery.is_empty() && self.gallery_rx.is_none() {
+            self.start_gallery(ctx);
+        }
+        if self.blends.is_none() {
+            self.blends = Some(Arc::new(start::recent_blends()));
+        }
         // 窓へ落とされた .blend は、探す欄へ入れる(「パスで開く」で開ける)
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         if let Some(p) = dropped.into_iter().find(|p| p.extension().is_some_and(|e| e == "blend")) {
             self.blend_query = p.display().to_string();
-            self.start_tab = StartTab::Blend;
-        }
-        if self.start_tab == StartTab::Overview {
             self.start_tab = StartTab::Blend;
         }
         let mut actions = vec![];
@@ -824,32 +742,10 @@ impl App {
             ui.add_space(16.0);
             self.version_tabs(ui, &b);
             ui.add_space(14.0);
-            self.page = b.key.clone();
             match self.start_tab {
-                StartTab::Overview | StartTab::Blend => self.blend_page(ui, w),
+                StartTab::Blend => self.blend_page(ui, w),
                 StartTab::Renders => self.renders_grid(ui, Some(&b), w),
-                StartTab::Queue => self.queue_page(ui, w, ctx),
-                StartTab::Changes => self.changes_tab(ui, &b, w, &mut actions),
-                StartTab::Features if b.kind == Kind::Ext => self.scenes_tab(ui, w, &mut actions),
-                StartTab::Features => self.features_tab(ui, w, &mut actions),
                 StartTab::Files => self.files_page(ui, &b, w),
-                StartTab::About => {
-                    let side = 280.0;
-                    let main = w - side - 20.0;
-                    ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = 20.0;
-                        ui.allocate_ui_with_layout(Vec2::new(main, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                            ui.set_width(main);
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            self.about_tab(ui, &b, main);
-                        });
-                        ui.allocate_ui_with_layout(Vec2::new(side, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                            ui.set_width(side);
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            self.page_side(ui, &b, &mut actions);
-                        });
-                    });
-                }
             }
         });
         self.apply(actions);
@@ -864,56 +760,17 @@ impl App {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 ui.add_space(4.0);
                 ui.label(RichText::new(&b.title).font(bold(24.0)).color(TEXT));
-                let mut meta = vec![format!("{I_CUBE}  {}", b.category)];
-                if b.built_ts > 0 {
-                    meta.push(format!("{I_CLOCK}  {} にビルドした", when(b.built_ts)));
-                }
-                if let Some(n) = self.size_of(b) {
-                    meta.push(format!("{I_HDD}  {}", gb(n)));
-                }
-                if !b.hash.is_empty() {
-                    meta.push(b.hash[..b.hash.len().min(9)].to_string());
-                }
-                ui.label(RichText::new(meta.join("    ·    ")).size(13.5).color(MUTED));
+                ui.label(RichText::new(format!("{I_HDD}  {}", b.what)).size(13.5).color(MUTED));
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 let round = |icon: &str| egui::Button::new(RichText::new(icon).size(15.0).color(TEXT)).fill(CARD).stroke(Stroke::new(1.0, LINE)).corner_radius(CornerRadius::same(22)).min_size(Vec2::splat(44.0));
-                let more = ui.add(round(I_MORE));
-                egui::Popup::menu(&more).show(|ui| {
-                    ui.set_min_width(220.0);
-                    if matches!(b.kind, Kind::Main | Kind::Test) && ui.button(format!("{I_BUILD}   {}", if b.has_bin { "ビルドし直す" } else { "ビルドする" })).clicked() {
-                        actions.push(Action::Build(b.key.clone()));
-                    }
-                    if b.dir.join("build.log").is_file() && ui.button(format!("{I_LOG}   ビルドのログ")).clicked() {
-                        actions.push(Action::ShowLog(b.key.clone()));
-                    }
-                    if ui.button(format!("{I_LICENSE}   説明")).clicked() {
-                        self.start_tab = StartTab::About;
-                    }
-                    if ui.button(format!("{I_FOLDER}   ファイル")).clicked() {
-                        self.start_tab = StartTab::Files;
-                    }
-                });
-                if ui.add_enabled(b.dir.is_dir(), round(I_FOLDER)).on_hover_text("ビルド先を開く").clicked() {
+                if ui.add_enabled(b.dir.is_dir(), round(I_FOLDER)).on_hover_text("フォルダを開く").clicked() {
                     actions.push(Action::Folder(b.dir.clone()));
                 }
-                let (text, primary) = if b.building.is_some() {
-                    (format!("{I_LOG}   ビルド中・ログ"), false)
-                } else if b.launchable() {
-                    (format!("{I_PLAY}   起動"), true)
-                } else {
-                    (format!("{I_BUILD}   ビルドする"), true)
-                };
-                let btn = egui::Button::new(RichText::new(text).font(bold(16.0)).color(if primary { ON_ACCENT } else { TEXT })).fill(if primary { ACCENT } else { CARD_HI }).stroke(Stroke::NONE).corner_radius(CornerRadius::same(12)).min_size(Vec2::new(118.0, 44.0));
+                let btn = egui::Button::new(RichText::new(format!("{I_PLAY}   起動")).font(bold(16.0)).color(ON_ACCENT)).fill(ACCENT).stroke(Stroke::NONE).corner_radius(CornerRadius::same(12)).min_size(Vec2::new(118.0, 44.0));
                 if ui.add(btn).clicked() {
-                    actions.push(if b.building.is_some() {
-                        Action::ShowLog(b.key.clone())
-                    } else if b.launchable() {
-                        Action::Launch(b.key.clone())
-                    } else {
-                        Action::Build(b.key.clone())
-                    });
+                    actions.push(Action::Launch(b.key.clone()));
                 }
             });
         });
@@ -922,19 +779,7 @@ impl App {
     fn version_tabs(&mut self, ui: &mut egui::Ui, b: &Build) {
         let n_blend = self.blends.as_ref().map(|v| v.len()).unwrap_or(0);
         let n_renders: usize = self.gallery.iter().filter(|a| scan::album_matches(a, b)).map(|a| a.items.len()).sum();
-        let n_queue = self.queue.snapshot().len();
-        let n_changes = self.changes.get(&b.key).map(|v| v.len()).unwrap_or(0);
-        let mut tabs = vec![(StartTab::Blend, I_CUBE, ".blend", n_blend), (StartTab::Renders, I_PICTURE, "ライブラリ", n_renders), (StartTab::Queue, I_TASKS, "一覧", n_queue), (StartTab::Changes, I_HISTORY, "更新履歴", n_changes), (StartTab::About, I_LICENSE, "説明", 0)];
-        match b.kind {
-            Kind::Main => tabs.push((StartTab::Features, I_CAL, "機能", self.features.len())),
-            Kind::Ext => tabs.push((StartTab::Features, I_CAL, "場面", self.scenes.len())),
-            _ => {
-                if self.start_tab == StartTab::Features {
-                    self.start_tab = StartTab::Blend;
-                }
-            }
-        }
-        tabs.push((StartTab::Files, I_FOLDER, "ファイル", 0));
+        let tabs = [(StartTab::Blend, I_CUBE, ".blend", n_blend), (StartTab::Renders, I_PICTURE, "ライブラリ", n_renders), (StartTab::Files, I_FOLDER, "ファイル", 0)];
         egui::Frame::new().fill(CARD).stroke(Stroke::new(1.0, LINE)).corner_radius(CornerRadius::same(14)).inner_margin(egui::Margin::same(5)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -952,7 +797,6 @@ impl App {
                     if resp.clicked() {
                         self.start_tab = tab;
                         self.album_open = None;
-                        self.pages.clear();
                     }
                 }
             });
@@ -1349,6 +1193,77 @@ impl App {
     fn settings_page(&mut self, ui: &mut egui::Ui, w: f32, ctx: &egui::Context) {
         ui.label(RichText::new("設定").font(bold(24.0)).color(TEXT));
         ui.add_space(14.0);
+        // 起動できる Blender: 自分でビルドした Falcon Engine は場所を足し、公式は自動で探す
+        let (mut rescan, mut add, mut remove) = (false, false, None);
+        let search = crate::places::places().blender_search.iter().map(|s| format!("{s}・")).collect::<String>();
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+        if let Some(p) = dropped.first() {
+            self.place_input = p.display().to_string();
+        }
+        Self::settings_card(ui, w, "Falcon Engine と Blender の場所", "ビルドした Falcon Engine は、ビルド先(bin/blender があるフォルダ)を足します。ランチャーはビルドをしません", |ui, iw| {
+            ui.horizontal(|ui| {
+                let e = ui.add(egui::TextEdit::singleline(&mut self.place_input).hint_text("フォルダのパスを貼る・落とす(例: ~/falcon-build)").desired_width((iw - 340.0).max(200.0)).margin(egui::Margin::symmetric(10, 8)));
+                let enter = e.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if ui.add_enabled(!self.place_input.trim().is_empty(), soft_button("場所を足す")).clicked() || enter {
+                    add = true;
+                }
+                if ui.add(soft_button(format!("{I_EXT}  ビルドの手順"))).on_hover_text(BUILD_DOC).clicked() {
+                    open_url(BUILD_DOC);
+                }
+            });
+            ui.add_space(8.0);
+            let added = scan::added();
+            for b in self.builds.iter().filter(|b| !b.official) {
+                Self::setting_row(ui, iw, &b.title, "", |ui| {
+                    if added.contains(&b.dir) && ui.add(soft_button("外す")).on_hover_text("一覧から外します(ファイルは消しません)").clicked() {
+                        remove = Some(b.dir.clone());
+                    }
+                    Self::path_cell(ui, &b.dir);
+                });
+            }
+            // 足したのに、本体が無くなっている場所
+            for d in added.iter().filter(|d| !self.builds.iter().any(|b| b.dir == **d)) {
+                Self::setting_row(ui, iw, "使えない場所", "blender が無いか、ほかの場所と同じ本体です", |ui| {
+                    if ui.add(soft_button("外す")).clicked() {
+                        remove = Some(d.clone());
+                    }
+                    Self::path_cell(ui, d);
+                });
+            }
+            ui.add_space(8.0);
+            ui.add(egui::Label::new(RichText::new(format!("公式の Blender は {search}~/Applications・~/Downloads・~/.local/opt・/opt の blender-* と、/usr/bin・snap・Steam・flatpak から自動で探します")).size(12.5).color(MUTED)).wrap());
+            let list: Vec<&Build> = self.builds.iter().filter(|b| b.official).collect();
+            if list.is_empty() {
+                ui.label(RichText::new("公式の Blender は見つかっていません").size(12.5).color(FAINT));
+            }
+            for b in list {
+                Self::setting_row(ui, iw, &b.title, "", |ui| Self::path_cell(ui, &b.bin));
+            }
+            ui.add_space(4.0);
+            if ui.add(soft_button(format!("{I_REFRESH}  探し直す"))).clicked() {
+                rescan = true;
+            }
+        });
+        if add {
+            self.message = match scan::add_place(&self.place_input) {
+                Ok(d) => {
+                    self.place_input.clear();
+                    format!("{} を足しました", d.display())
+                }
+                Err(e) => e,
+            };
+            self.rescan();
+        }
+        if let Some(d) = remove {
+            self.message = match scan::remove_place(&d) {
+                Ok(()) => format!("{} を一覧から外しました", d.display()),
+                Err(e) => e,
+            };
+            self.rescan();
+        }
+        if rescan {
+            self.refresh_all(ctx);
+        }
         // レンダリングの一覧のデフォルト
         let mut s = self.queue.settings();
         let before = s.clone();
@@ -1396,13 +1311,10 @@ impl App {
         // 置き場所
         Self::settings_card(ui, w, "置き場所", "押すとファイルの画面で開きます", |ui, iw| {
             let pl = crate::places::places();
-            let places: [(&str, PathBuf); 8] = [
+            let places: [(&str, PathBuf); 5] = [
                 ("レンダリングの出力", PathBuf::from(&pl.render)),
                 ("ギャラリー(手で置く絵)", PathBuf::from(&pl.gallery)),
                 ("連番を動画にした物", PathBuf::from(&pl.seq)),
-                ("Falcon Engine のソース", PathBuf::from(&pl.source)),
-                ("Falcon Engine のビルド先", PathBuf::from(&pl.falcon_build)),
-                ("説明の文(版ごと)", PathBuf::from(&pl.about)),
                 ("ランチャーの設定(場所.tsv で置き場を変えられます)", config_dir()),
                 ("小さな絵の控え", PathBuf::from(format!("{}/.cache/falcon-launcher", std::env::var("HOME").unwrap_or_default()))),
             ];
@@ -1410,229 +1322,12 @@ impl App {
                 Self::setting_row(ui, iw, name, "", |ui| Self::path_cell(ui, &path));
             }
         });
-        // 公式の Blender
-        let mut rescan = false;
-        let search = crate::places::places().blender_search.iter().map(|s| format!("{s}・")).collect::<String>();
-        Self::settings_card(ui, w, "公式の Blender", &format!("{search}~/Applications・~/Downloads・~/.local/opt・/opt の blender-* と、/usr/bin・snap・Steam・flatpak から自動で探します"), |ui, iw| {
-            let list: Vec<Build> = self.builds.iter().filter(|b| b.key.starts_with("official:")).cloned().collect();
-            if list.is_empty() {
-                ui.label(RichText::new("見つかっていません").size(12.5).color(FAINT));
-            }
-            for b in &list {
-                let bin = scan::blender_bin(b).unwrap_or_default();
-                Self::setting_row(ui, iw, &b.title, "", |ui| Self::path_cell(ui, &bin));
-            }
-            ui.add_space(4.0);
-            if ui.add(soft_button(format!("{I_REFRESH}  探し直す"))).clicked() {
-                rescan = true;
-            }
-        });
-        if rescan {
-            self.refresh_all(ctx);
-        }
         // ランチャーについて
         Self::settings_card(ui, w, "ランチャーについて", "", |ui, iw| {
             Self::setting_row(ui, iw, "版", "", |ui| {
                 ui.label(RichText::new(format!("Falcon Launcher {} · Linux", env!("CARGO_PKG_VERSION"))).size(13.5).color(TEXT));
             });
-            Self::setting_row(ui, iw, "ソース", "", |ui| Self::path_cell(ui, Path::new(env!("CARGO_MANIFEST_DIR"))));
-            Self::setting_row(ui, iw, "ビルドの決まり", "", |ui| {
-                ui.label(RichText::new("nice -n 10 ninja -j5(在席中の画面を重くしないため)").size(13.0).color(MUTED));
-            });
         });
-    }
-
-    // ---------- ビルドの準備 ----------
-
-    fn prep_page(&mut self, ui: &mut egui::Ui, w: f32, ctx: &egui::Context) {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("ビルドの準備").font(bold(24.0)).color(TEXT));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add(soft_button(format!("{I_REFRESH}  確かめ直す"))).clicked() {
-                    self.prep_checks = prep::check_all(&self.prep_paths);
-                }
-            });
-        });
-        let (pretty, _) = prep::distro();
-        ui.label(RichText::new(format!("Falcon Engine をこの PC でビルドするのに要る物です。{pretty} · Windows は後で足します")).size(12.5).color(FAINT));
-        ui.add_space(6.0);
-        let need: Vec<&prep::Check> = self.prep_checks.iter().filter(|c| !c.optional).collect();
-        let ok = need.iter().filter(|c| c.state == prep::State::Ok).count();
-        let (txt, col) = if ok == need.len() { ("揃っています".to_string(), OK) } else { (format!("要る物 {} のうち {} が揃っています", need.len(), ok), WARN) };
-        ui.label(RichText::new(txt).font(bold(14.0)).color(col));
-        ui.label(RichText::new("NVIDIA の物(CUDA・OptiX・DLSS)は、GitHub の README の場所から取り、下の枠へ落とすか、置いた場所を入れてください。パッケージの命令は sudo が要るので、写して端末で打ってください").size(12.0).color(FAINT));
-        ui.add_space(14.0);
-        self.setup_card(ui, w, ctx);
-        self.prep_drop_card(ui, w, ctx);
-
-        let mut groups: Vec<&'static str> = vec![];
-        for c in &self.prep_checks {
-            if !groups.contains(&c.group) {
-                groups.push(c.group);
-            }
-        }
-        let checks = self.prep_checks.clone();
-        let mut set: Option<(String, String)> = None;
-        for g in groups {
-            let list: Vec<&prep::Check> = checks.iter().filter(|c| c.group == g).collect();
-            Self::settings_card(ui, w, g, "", |ui, iw| {
-                for (i, c) in list.iter().enumerate() {
-                    if i > 0 {
-                        ui.add_space(6.0);
-                        let (lr, _) = ui.allocate_exact_size(Vec2::new(iw, 1.0), Sense::hover());
-                        ui.painter().rect_filled(lr, CornerRadius::ZERO, LINE);
-                        ui.add_space(6.0);
-                    }
-                    let (icon, col, word) = match c.state {
-                        prep::State::Ok => ("\u{f00c}", OK, "あり"),
-                        prep::State::Warn => ("\u{f071}", WARN, "要確認"),
-                        prep::State::Missing if c.optional => ("\u{f111}", FAINT, "無し(無くてもビルドできる)"),
-                        prep::State::Missing => ("\u{f00d}", ERR, "無し"),
-                    };
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(icon).size(14.0).color(col));
-                        ui.label(RichText::new(c.name).font(bold(14.0)).color(TEXT));
-                        ui.label(RichText::new(word).size(12.0).color(col));
-                        ui.label(RichText::new(format!("·  {}", c.need)).size(12.0).color(FAINT));
-                    });
-                    if !c.found.is_empty() {
-                        ui.add(egui::Label::new(RichText::new(&c.found).family(egui::FontFamily::Monospace).size(12.0).color(MUTED)).truncate());
-                    }
-                    if c.state == prep::State::Ok && !c.has_path {
-                        continue;
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        if let Some(cmd) = prep::package_command(&c.how) {
-                            ui.add(egui::Label::new(RichText::new(&cmd).family(egui::FontFamily::Monospace).size(12.5).color(TEXT).background_color(CARD_HI)));
-                            if ui.add(soft_button("写す")).on_hover_text("命令を写す(端末に貼って打つ)").clicked() {
-                                ctx.copy_text(cmd.clone());
-                                self.message = format!("写しました: {cmd}");
-                            }
-                        }
-                        if let prep::How::Manual { url } = &c.how {
-                            if c.state != prep::State::Ok && ui.add(soft_button(format!("{I_EXT}  取りに行く頁を開く"))).on_hover_text(*url).clicked() {
-                                let _ = Command::new("xdg-open").arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
-                            }
-                        }
-                    });
-                    if c.has_path {
-                        let cur = self.prep_paths.get(c.key).cloned().unwrap_or_default();
-                        let hint = match c.key {
-                            "build_dir" => prep::default_build_dir(),
-                            "cuda" => "例: /opt/cuda(空なら PATH と /opt/cuda・/usr/local/cuda を探す)".into(),
-                            "optix" => "例: ~/sdk/NVIDIA-OptiX-SDK-9.0.0-linux64-x86_64".into(),
-                            _ => "置いたフォルダ".into(),
-                        };
-                        let edit = self.prep_edit.entry(c.key.to_string()).or_insert(cur.clone());
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("置いた場所").size(12.5).color(MUTED));
-                            ui.add(egui::TextEdit::singleline(edit).hint_text(hint).desired_width((iw - 260.0).max(200.0)).font(egui::TextStyle::Monospace));
-                            let changed = edit.trim() != cur.trim();
-                            if ui.add_enabled(changed, soft_button("決める")).clicked() {
-                                set = Some((c.key.to_string(), edit.trim().to_string()));
-                            }
-                        });
-                    }
-                }
-            });
-        }
-        if let Some((k, v)) = set {
-            let v = if let Some(rest) = v.strip_prefix("~/") { format!("{}/{rest}", std::env::var("HOME").unwrap_or_default()) } else { v };
-            self.prep_edit.insert(k.clone(), v.clone());
-            self.prep_paths.insert(k, v);
-            prep::save_paths(&self.prep_paths);
-            self.prep_checks = prep::check_all(&self.prep_paths);
-            self.message = "置いた場所を決めて、確かめ直しました".into();
-        }
-        // 公式の Blender は準備なしで起動できる
-        ui.label(RichText::new("公式の Blender は、この準備が無くても左の列から起動できます(設定 > 公式の Blender)").size(12.0).color(FAINT));
-    }
-
-    /// 落とす置き場(取った物をドラッグ・アンド・ドロップで入れる)
-    fn prep_drop_card(&mut self, ui: &mut egui::Ui, w: f32, ctx: &egui::Context) {
-        // 受け取りの結果
-        if let Some(rx) = &self.prep_rx {
-            if let Ok(r) = rx.try_recv() {
-                self.prep_rx = None;
-                match r {
-                    Ok(prep::Taken::Set(k, p)) => {
-                        let v = p.display().to_string();
-                        self.prep_paths.insert(k.to_string(), v.clone());
-                        self.prep_edit.insert(k.to_string(), v.clone());
-                        prep::save_paths(&self.prep_paths);
-                        self.prep_checks = prep::check_all(&self.prep_paths);
-                        self.message = format!("{} として入れました: {v}", prep::key_name(k));
-                    }
-                    Ok(prep::Taken::Command(cmd, note)) => self.prep_cmd = Some((cmd, note)),
-                    Err(e) => self.message = e,
-                }
-            } else {
-                ctx.request_repaint_after(Duration::from_millis(200));
-            }
-        }
-        let mut take: Option<PathBuf> = None;
-        let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
-        if let Some(p) = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty())) {
-            take = Some(p);
-        }
-        let busy = self.prep_rx.is_some();
-        Self::settings_card(ui, w, "ここに落として入れる", "GitHub の README の場所から取った物(フォルダ・.zip・.tar.*・OptiX の .sh・CUDA の .run)を、この枠へ落とします。何の SDK かは中身で見分けます", |ui, iw| {
-            let (r, _) = ui.allocate_exact_size(Vec2::new(iw, 96.0), Sense::hover());
-            let col = if hovering { ACCENT } else { LINE };
-            ui.painter().rect_filled(r, CornerRadius::same(12), if hovering { ACCENT.gamma_multiply(0.08) } else { Color32::TRANSPARENT });
-            // 点線の縁
-            let mut x = r.left() + 6.0;
-            while x < r.right() - 6.0 {
-                for y in [r.top(), r.bottom()] {
-                    ui.painter().line_segment([Pos2::new(x, y), Pos2::new((x + 8.0).min(r.right() - 6.0), y)], Stroke::new(1.5, col));
-                }
-                x += 14.0;
-            }
-            let mut y = r.top() + 6.0;
-            while y < r.bottom() - 6.0 {
-                for x in [r.left(), r.right()] {
-                    ui.painter().line_segment([Pos2::new(x, y), Pos2::new(x, (y + 8.0).min(r.bottom() - 6.0))], Stroke::new(1.5, col));
-                }
-                y += 14.0;
-            }
-            let text = if busy { "受け取っています(展開中)…".to_string() } else if hovering { "離すと入れます".to_string() } else { format!("{I_DOWNLOAD}  ここへ落とす") };
-            ui.painter().text(r.center(), Align2::CENTER_CENTER, text, FontId::proportional(15.0), if hovering { ACCENT_TEXT } else { MUTED });
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("またはパスを貼る").size(12.5).color(MUTED));
-                ui.add(egui::TextEdit::singleline(&mut self.prep_paste).hint_text("落とせない時(Wayland など)はここへ").desired_width((iw - 240.0).max(200.0)).font(egui::TextStyle::Monospace));
-                if ui.add_enabled(!busy && !self.prep_paste.trim().is_empty(), soft_button("入れる")).clicked() {
-                    let p = self.prep_paste.trim().trim_matches('\'').trim_matches('"').trim_start_matches("file://").to_string();
-                    take = Some(PathBuf::from(p));
-                    self.prep_paste.clear();
-                }
-            });
-            if let Some((cmd, note)) = self.prep_cmd.clone() {
-                ui.add_space(8.0);
-                ui.label(RichText::new(note).size(12.5).color(WARN));
-                ui.horizontal_wrapped(|ui| {
-                    ui.add(egui::Label::new(RichText::new(&cmd).family(egui::FontFamily::Monospace).size(12.0).color(TEXT).background_color(CARD_HI)));
-                    if ui.add(soft_button("写す")).clicked() {
-                        ctx.copy_text(cmd.clone());
-                        self.message = "命令を写しました".into();
-                    }
-                    if ui.add(soft_button("閉じる")).clicked() {
-                        self.prep_cmd = None;
-                    }
-                });
-            }
-        });
-        if let (Some(p), false) = (take, busy) {
-            self.prep_cmd = None;
-            let (tx, rx) = channel();
-            self.prep_rx = Some(rx);
-            self.message = format!("受け取っています: {}", p.display());
-            let c = ctx.clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(prep::take(&p));
-                c.request_repaint();
-            });
-        }
     }
 
     /// パスと「開く」
@@ -1652,21 +1347,6 @@ impl App {
     // ---------- ホームの起動の塊 ----------
 
     fn launch_block(&mut self, ui: &mut egui::Ui, b: &Build, actions: &mut Vec<Action>) {
-        // 札: 枝と分け方
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            let mut chips = vec![];
-            if !b.branch.is_empty() {
-                chips.push((b.branch.clone(), TEXT, CARD_HI));
-            }
-            chips.push((b.category.to_string(), MUTED, Color32::TRANSPARENT));
-            for (t, c, fill) in chips {
-                egui::Frame::new().fill(fill).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(10, 5)).show(ui, |ui| {
-                    ui.label(RichText::new(t).size(12.5).color(c));
-                });
-            }
-        });
-        ui.add_space(12.0);
         // 印と大きな名前
         ui.horizontal(|ui| {
             let (ir, _) = ui.allocate_exact_size(Vec2::splat(60.0), Sense::hover());
@@ -1675,72 +1355,30 @@ impl App {
             ui.label(RichText::new(&b.title).font(bold(46.0)).color(TEXT));
         });
         ui.add_space(8.0);
-        let mut stats = vec![];
-        if !b.what.is_empty() {
-            stats.push(b.what.clone());
-        }
-        if b.built_ts > 0 {
-            stats.push(format!("{} にビルドした", when(b.built_ts)));
-        }
-        if let Some(n) = self.size_of(b) {
-            stats.push(gb(n));
-        }
         let (_, state) = self.state_of(b);
-        stats.push(state);
-        ui.label(RichText::new(stats.join("  ·  ")).size(14.5).color(MUTED));
+        ui.label(RichText::new(format!("{}  ·  {state}", b.what)).size(14.5).color(MUTED));
         ui.add_space(18.0);
         // 起動(⋯)・版・フォルダ
         let h = 56.0;
         let row = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = DASH_GAP;
-            let (text, primary) = if b.building.is_some() {
-                (format!("{I_LOG}   ビルド中・ログ"), false)
-            } else if b.launchable() {
-                (format!("{I_PLAY}   起動"), true)
-            } else {
-                (format!("{I_BUILD}   ビルドする"), true)
-            };
-            let fg = if primary { ON_ACCENT } else { TEXT };
-            egui::Frame::new().fill(if primary { ACCENT } else { CARD_HI }).corner_radius(CornerRadius::same(12)).show(ui, |ui| {
+            egui::Frame::new().fill(ACCENT).corner_radius(CornerRadius::same(12)).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 ui.horizontal(|ui| {
-                    let main = ui.add(egui::Button::new(RichText::new(&text).font(bold(17.0)).color(fg)).fill(Color32::TRANSPARENT).stroke(Stroke::NONE).min_size(Vec2::new(150.0, h)));
+                    let main = ui.add(egui::Button::new(RichText::new(format!("{I_PLAY}   起動")).font(bold(17.0)).color(ON_ACCENT)).fill(Color32::TRANSPARENT).stroke(Stroke::NONE).min_size(Vec2::new(150.0, h)));
                     if main.on_hover_text("ファイルを開かずに、新しく起動します").clicked() {
-                        actions.push(if b.building.is_some() {
-                            Action::ShowLog(b.key.clone())
-                        } else if b.launchable() {
-                            Action::Launch(b.key.clone())
-                        } else {
-                            Action::Build(b.key.clone())
-                        });
+                        actions.push(Action::Launch(b.key.clone()));
                     }
-                    let more = ui.add(egui::Button::new(RichText::new("⋯").font(bold(18.0)).color(fg)).fill(Color32::TRANSPARENT).stroke(Stroke::NONE).min_size(Vec2::new(46.0, h)));
-                    egui::Popup::menu(&more).show(|ui| {
-                        ui.set_min_width(220.0);
-                        if ui.button(format!("{I_CUBE}   版の頁を開く")).clicked() {
-                            self.open_version(&b.key, Some(StartTab::Blend));
-                        }
-                        if matches!(b.kind, Kind::Main | Kind::Test) && ui.button(format!("{I_BUILD}   {}", if b.has_bin { "ビルドし直す" } else { "ビルドする" })).clicked() {
-                            actions.push(Action::Build(b.key.clone()));
-                        }
-                        if b.dir.join("build.log").is_file() && ui.button(format!("{I_LOG}   ビルドのログ")).clicked() {
-                            actions.push(Action::ShowLog(b.key.clone()));
-                        }
-                        if ui.button(format!("{I_LICENSE}   説明")).clicked() {
-                            self.open_version(&b.key, Some(StartTab::About));
-                        }
-                    });
                 });
             });
             // 版(押すと選べる)
-            let label = if b.hash.is_empty() { b.title.clone() } else { format!("{}  ·  {}", b.title, &b.hash[..b.hash.len().min(9)]) };
             let (r, resp) = ui.allocate_exact_size(Vec2::new(300.0, h), Sense::click());
             let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             let p = ui.painter();
             p.rect_filled(r, CornerRadius::same(12), if resp.hovered() { CARD_HI } else { CARD });
             p.rect_stroke(r, CornerRadius::same(12), Stroke::new(1.0, LINE), StrokeKind::Inside);
             p.text(Pos2::new(r.left() + 16.0, r.top() + 15.0), Align2::LEFT_CENTER, "版", FontId::proportional(11.0), FAINT);
-            p.galley(Pos2::new(r.left() + 16.0, r.top() + 24.0), elide(ui, &label, bold(14.5), TEXT, r.width() - 52.0), TEXT);
+            p.galley(Pos2::new(r.left() + 16.0, r.top() + 24.0), elide(ui, &b.title, bold(14.5), TEXT, r.width() - 52.0), TEXT);
             p.text(Pos2::new(r.right() - 18.0, r.center().y), Align2::CENTER_CENTER, I_DOWN, FontId::proportional(11.0), MUTED);
             let groups = self.start_groups();
             egui::Popup::menu(&resp).show(|ui| {
@@ -1749,8 +1387,7 @@ impl App {
                     for (head, list) in &groups {
                         ui.label(RichText::new(*head).size(11.0).color(FAINT));
                         for x in list {
-                            let t = if x.hash.is_empty() { x.title.clone() } else { format!("{}  ·  {}", x.title, &x.hash[..x.hash.len().min(9)]) };
-                            if ui.selectable_label(x.key == b.key, t).clicked() {
+                            if ui.selectable_label(x.key == b.key, &x.title).clicked() {
                                 self.sel = x.key.clone();
                                 ui.close();
                             }
@@ -1760,13 +1397,13 @@ impl App {
                 });
             });
             let fb = egui::Button::new(RichText::new(I_FOLDER).size(16.0).color(TEXT)).fill(CARD).stroke(Stroke::new(1.0, LINE)).corner_radius(CornerRadius::same(12)).min_size(Vec2::splat(h));
-            if ui.add_enabled(b.dir.is_dir(), fb).on_hover_text("ビルド先を開く").clicked() {
+            if ui.add_enabled(b.dir.is_dir(), fb).on_hover_text("フォルダを開く").clicked() {
                 actions.push(Action::Folder(b.dir.clone()));
             }
         });
         let row_w = row.response.rect.width();
         ui.add_space(DASH_GAP - ui.spacing().item_spacing.y);
-        // .blend のパスを貼って開く(Horizon の「招待コードを貼り付け」の所)
+        // .blend のパスを貼って開く
         let typed = PathBuf::from(self.path_paste.trim().trim_matches('\'').trim_matches('"'));
         let mut go = false;
         // 上の列(起動・版・フォルダ)の右端までの幅。高さ 48 で、中身は上下の真ん中

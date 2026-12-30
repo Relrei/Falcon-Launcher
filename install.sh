@@ -58,4 +58,4 @@ fi
 
 echo
 echo "起動するには: $BIN"
-echo "次に、ランチャーの「ビルドの準備」の頁で、Falcon Engine をビルドします。"
+echo "ビルドした Falcon Engine を使う時は、ランチャーの「設定」で場所を足します。"

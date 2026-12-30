@@ -703,7 +703,7 @@ impl Runner {
                     continue;
                 }
                 let binary = std::fs::canonicalize(get("binary")).ok();
-                let b = builds.iter().find(|b| scan::blender_bin(b).and_then(|p| std::fs::canonicalize(p).ok()).is_some_and(|p| Some(p) == binary)).or(fallback);
+                let b = builds.iter().find(|b| std::fs::canonicalize(&b.bin).is_ok_and(|p| Some(p) == binary)).or(fallback);
                 let Some(b) = b else { continue };
                 let id = next_id(jobs);
                 jobs.push(Job {
@@ -967,8 +967,8 @@ fn next_id(jobs: &[Job]) -> u64 {
 }
 
 fn run_one(job: &Job, builds: &[Build], s: &Settings, pid: &Arc<Mutex<Option<u32>>>, jobs: &Arc<Mutex<Vec<Job>>>, ctx: &egui::Context) -> (JobState, String) {
-    let Some(b) = builds.iter().find(|b| b.key == job.build) else { return (JobState::Failed, "ビルドが見つかりません".into()) };
-    let Some(bin) = scan::blender_bin(b) else { return (JobState::Failed, "blender がありません".into()) };
+    let Some(b) = builds.iter().find(|b| b.key == job.build) else { return (JobState::Failed, "描く版が見つかりません(設定で場所を足すか、別の版を選んでください)".into()) };
+    let bin = &b.bin;
     if !job.blend.is_file() {
         return (JobState::Failed, format!("{} がありません", job.blend.display()));
     }
@@ -1015,7 +1015,7 @@ fn run_one(job: &Job, builds: &[Build], s: &Settings, pid: &Arc<Mutex<Option<u32
     let _ = writeln!(log, "# {} {}", when(now()), argv.join(" "));
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]);
-    for (k, v) in scan::blender_env(b) {
+    for (k, v) in &b.env {
         cmd.env(k, v);
     }
     use std::os::unix::process::CommandExt;
